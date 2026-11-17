@@ -1,5 +1,6 @@
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
+import type { DaemonConfigStatus, DaemonSetupTarget } from "../runtimes/commands";
 
 interface ConfigState {
   cdnDomain: string;
@@ -14,6 +15,8 @@ interface ConfigState {
   casdoorEndpoint: string;
   daemonServerUrl: string;
   daemonAppUrl: string;
+  daemonConfigStatus: DaemonConfigStatus;
+  daemonSetupTarget: DaemonSetupTarget;
   // Self-host gate (#3433): when true, every "Create workspace" affordance
   // must be hidden. Defaults to false so unknown / older servers behave like
   // the managed-cloud case.
@@ -46,6 +49,10 @@ interface ConfigState {
   // deleted the replies too, so absent must fail closed: the client then
   // promises nothing about replies and uses the legacy delete route.
   commentDeleteKeepRepliesSupported: boolean;
+  // Whether the server serves the community theme store. Absent on older
+  // servers and off when the operator turned it off: no Browse entry, no
+  // store requests.
+  themeStoreEnabled: boolean;
   setCdnConfig: (config: { cdnDomain: string; cdnSigned?: boolean }) => void;
   setAttachmentPublicUrl: (url?: string) => void;
   setAuthConfig: (config: {
@@ -61,13 +68,16 @@ interface ConfigState {
   setDaemonConfig: (config: {
     daemonServerUrl?: string;
     daemonAppUrl?: string;
+    daemonSetupTarget?: DaemonSetupTarget;
   }) => void;
+  setDaemonConfigStatus: (status: DaemonConfigStatus) => void;
   setFeatureFlags: (flags?: Record<string, boolean>) => void;
   setServerVersion: (version?: string) => void;
   setLocalWorktreeSupported: (supported?: boolean) => void;
   setAgentConversationStartersSupported: (supported?: boolean) => void;
   setIssueCreatePropertiesSupported: (supported?: boolean) => void;
   setCommentDeleteKeepRepliesSupported: (supported?: boolean) => void;
+  setThemeStoreEnabled: (enabled?: boolean) => void;
 }
 
 export const configStore = createStore<ConfigState>((set) => ({
@@ -80,6 +90,8 @@ export const configStore = createStore<ConfigState>((set) => ({
   casdoorEndpoint: "",
   daemonServerUrl: "",
   daemonAppUrl: "",
+  daemonConfigStatus: "loading",
+  daemonSetupTarget: "unknown",
   workspaceCreationDisabled: false,
   vcsIntegrationAvailable: false,
   featureFlags: {},
@@ -88,6 +100,7 @@ export const configStore = createStore<ConfigState>((set) => ({
   agentConversationStartersSupported: false,
   issueCreatePropertiesSupported: false,
   commentDeleteKeepRepliesSupported: false,
+  themeStoreEnabled: false,
   setCdnConfig: ({ cdnDomain, cdnSigned = false }) => set({ cdnDomain, cdnSigned }),
   setAttachmentPublicUrl: (url = "") => set({ attachmentPublicUrl: url }),
   setAuthConfig: ({
@@ -98,8 +111,17 @@ export const configStore = createStore<ConfigState>((set) => ({
   }) => set({ allowSignup, googleClientId, workspaceCreationDisabled, vcsIntegrationAvailable }),
   setCasdoorConfig: ({ casdoorClientId = "", casdoorEndpoint = "" }) =>
     set({ casdoorClientId, casdoorEndpoint }),
-  setDaemonConfig: ({ daemonServerUrl = "", daemonAppUrl = "" }) =>
-    set({ daemonServerUrl, daemonAppUrl }),
+  setDaemonConfig: ({
+    daemonServerUrl = "",
+    daemonAppUrl = "",
+    daemonSetupTarget = "unknown",
+  }) => set({
+    daemonServerUrl,
+    daemonAppUrl,
+    daemonSetupTarget,
+    daemonConfigStatus: "ready",
+  }),
+  setDaemonConfigStatus: (daemonConfigStatus) => set({ daemonConfigStatus }),
   setFeatureFlags: (flags = {}) => set({ featureFlags: { ...flags } }),
   setServerVersion: (version = "") => set({ serverVersion: version }),
   setLocalWorktreeSupported: (supported = false) =>
@@ -110,6 +132,7 @@ export const configStore = createStore<ConfigState>((set) => ({
     set({ issueCreatePropertiesSupported: supported === true }),
   setCommentDeleteKeepRepliesSupported: (supported = false) =>
     set({ commentDeleteKeepRepliesSupported: supported === true }),
+  setThemeStoreEnabled: (enabled = false) => set({ themeStoreEnabled: enabled === true }),
 }));
 
 export function useConfigStore(): ConfigState;

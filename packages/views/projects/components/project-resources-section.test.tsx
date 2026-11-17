@@ -73,7 +73,7 @@ describe("ProjectResourcesSection", () => {
     const user = userEvent.setup();
     renderSection();
 
-    await user.click(screen.getByRole("button", { name: /Add resource/i }));
+    await user.click(screen.getByRole("button", { name: /Add repository/i }));
     // githubShortLabel shortens github.com URLs to "owner/repo" (MUL-5221).
     await waitFor(() => {
       expect(screen.getByText(/^acme\/other$/)).toBeInTheDocument();
@@ -108,13 +108,13 @@ describe("ProjectResourcesSection", () => {
     });
     renderSection();
 
-    await user.click(screen.getByRole("button", { name: /Add resource/i }));
+    await user.click(screen.getByRole("button", { name: /Add repository/i }));
     // Two occurrences: the already-attached row in the main list, and the
-    // picker row in the popover — the real assertion is the "attached" badge
+    // picker row in the popover — the real assertion is the "Added" badge
     // on the picker row below.
     await waitFor(() => {
       expect(screen.getAllByText(/^acme\/widget$/).length).toBe(2);
     });
-    expect(screen.getByText("attached")).toBeInTheDocument();
+    expect(screen.getByText("Added")).toBeInTheDocument();
   });
 });
