@@ -73,7 +73,8 @@ describe("ProjectResourcesSection", () => {
     const user = userEvent.setup();
     renderSection();
 
-    await user.click(screen.getByRole("button", { name: /Add repository/i }));
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^GitHub repository/ }));
     // githubShortLabel shortens github.com URLs to "owner/repo" (MUL-5221).
     await waitFor(() => {
       expect(screen.getByText(/^acme\/other$/)).toBeInTheDocument();
@@ -108,7 +109,8 @@ describe("ProjectResourcesSection", () => {
     });
     renderSection();
 
-    await user.click(screen.getByRole("button", { name: /Add repository/i }));
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^GitHub repository/ }));
     // Two occurrences: the already-attached row in the main list, and the
     // picker row in the popover — the real assertion is the "Added" badge
     // on the picker row below.
