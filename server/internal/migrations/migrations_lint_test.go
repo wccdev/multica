@@ -218,13 +218,19 @@ func checkConcurrentIndexSingleStatement(sqlText string) string {
 	return ""
 }
 
+// forkHistoricalMigrations are fork-only migrations already applied to
+// deployed databases before the foreign-key and CONCURRENTLY rules existed.
+// 9000 created the retired Gitea tables, which 9001 keeps as a safety net, so
+// rewriting it would split old and new databases.
+var forkHistoricalMigrations = map[int]bool{9000: true}
+
 func TestMigrationsNoForeignKeysOrCascades(t *testing.T) {
 	// Historical migrations through 113 predated the application-layer relationship rule.
 	const firstNoForeignKeyMigration = 114
 	for _, file := range migrationFilesForLint(t, "*.up.sql") {
 		base := filepath.Base(file)
 		num, ok := migrationPrefixNumber(base)
-		if !ok || num < firstNoForeignKeyMigration {
+		if !ok || num < firstNoForeignKeyMigration || forkHistoricalMigrations[num] {
 			continue
 		}
 		raw, err := os.ReadFile(file)
@@ -243,7 +249,7 @@ func TestMigrationsIndexesUseConcurrently(t *testing.T) {
 	for _, file := range migrationFilesForLint(t, "*.up.sql") {
 		base := filepath.Base(file)
 		num, ok := migrationPrefixNumber(base)
-		if !ok || num < firstConcurrentOnlyMigration {
+		if !ok || num < firstConcurrentOnlyMigration || forkHistoricalMigrations[num] {
 			continue
 		}
 		raw, err := os.ReadFile(file)
