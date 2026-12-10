@@ -13,7 +13,7 @@ WITH ws AS (SELECT @workspace_id::uuid AS id, sqlc.narg('hidden_project_ids')::u
 visible_issue AS (
     SELECT i.id, i.title, i.description FROM issue i, ws
     WHERE i.workspace_id = ws.id
-      AND (ws.hidden IS NULL OR i.project_id IS NULL OR NOT (i.project_id = ANY(ws.hidden)))
+      AND (ws.hidden IS NULL OR NOT (COALESCE(i.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(ws.hidden)))
 ),
 visible_comment AS (
     SELECT c.content FROM comment c
@@ -85,16 +85,32 @@ SELECT EXISTS (
 -- Changes committed in the target snapshot but not in the since snapshot, in
 -- keyset order. An entity rewritten after the target snapshot carries a newer
 -- xid, drops out of this range, and is returned by the next catch-up instead.
-SELECT entity_type, entity_id, change_xid::text AS change_xid
-FROM search_index_change
-WHERE workspace_id = @workspace_id
-  AND change_xid >= pg_snapshot_xmin((@since_snapshot::text)::pg_snapshot)
-  AND change_xid < pg_snapshot_xmax((@target_snapshot::text)::pg_snapshot)
-  AND NOT pg_visible_in_snapshot(change_xid, (@since_snapshot::text)::pg_snapshot)
-  AND pg_visible_in_snapshot(change_xid, (@target_snapshot::text)::pg_snapshot)
-  AND (change_xid, entity_type, entity_id)
+-- stored_bytes sizes the entity's text so the caller can cut the page before
+-- reading any body: octet_length reads the stored length without
+-- decompressing TOAST, and jsonb columns count their stored size. A deleted
+-- entity counts zero.
+SELECT c.entity_type, c.entity_id, c.change_xid::text AS change_xid,
+       COALESCE(CASE c.entity_type
+           WHEN 'issue' THEN (
+               SELECT octet_length(i.title) + COALESCE(octet_length(i.description), 0)
+                    + COALESCE(pg_column_size(i.metadata), 0) + COALESCE(pg_column_size(i.properties), 0)
+               FROM issue i WHERE i.id = c.entity_id AND i.workspace_id = c.workspace_id)
+           WHEN 'comment' THEN (
+               SELECT octet_length(cm.content)
+               FROM comment cm WHERE cm.id = c.entity_id AND cm.workspace_id = c.workspace_id)
+           WHEN 'project' THEN (
+               SELECT octet_length(p.title) + COALESCE(octet_length(p.description), 0)
+               FROM project p WHERE p.id = c.entity_id AND p.workspace_id = c.workspace_id)
+       END, 0)::bigint AS stored_bytes
+FROM search_index_change c
+WHERE c.workspace_id = @workspace_id
+  AND c.change_xid >= pg_snapshot_xmin((@since_snapshot::text)::pg_snapshot)
+  AND c.change_xid < pg_snapshot_xmax((@target_snapshot::text)::pg_snapshot)
+  AND NOT pg_visible_in_snapshot(c.change_xid, (@since_snapshot::text)::pg_snapshot)
+  AND pg_visible_in_snapshot(c.change_xid, (@target_snapshot::text)::pg_snapshot)
+  AND (c.change_xid, c.entity_type, c.entity_id)
       > ((@after_xid::text)::xid8, @after_type::text, @after_id::uuid)
-ORDER BY change_xid, entity_type, entity_id
+ORDER BY c.change_xid, c.entity_type, c.entity_id
 LIMIT @page_limit;
 
 -- name: PruneSearchIndexChanges :one
@@ -125,3 +141,26 @@ SELECT count(*)::bigint AS deleted_count FROM deleted;
 
 -- name: DeleteWorkspaceSearchIndexChanges :exec
 DELETE FROM search_index_change WHERE workspace_id = $1;
+
+-- name: MarkSearchAccessChanged :exec
+-- Records that this transaction changed what the user can see in the
+-- workspace without rewriting the content (MUL-9420), so local search copies
+-- built before it are rebuilt.
+INSERT INTO member_search_access (workspace_id, user_id, changed_xid, changed_at)
+VALUES (@workspace_id, @user_id, pg_current_xact_id(), now())
+ON CONFLICT (workspace_id, user_id) DO UPDATE
+    SET changed_xid = EXCLUDED.changed_xid,
+        changed_at = EXCLUDED.changed_at;
+
+-- name: SearchAccessChangedAfter :one
+-- Whether the user's access in the workspace was changed by a transaction the
+-- since snapshot does not include.
+SELECT EXISTS (
+    SELECT 1 FROM member_search_access
+    WHERE workspace_id = @workspace_id
+      AND user_id = @user_id
+      AND NOT pg_visible_in_snapshot(changed_xid, (@since_snapshot::text)::pg_snapshot)
+)::bool AS changed;
+
+-- name: DeleteWorkspaceMemberSearchAccess :exec
+DELETE FROM member_search_access WHERE workspace_id = $1;

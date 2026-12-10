@@ -2,11 +2,19 @@
 
 import { Button } from "@multica/ui/components/ui/button";
 import { useConfigStore } from "@multica/core/config";
+import {
+  createGoogleOAuthState,
+  type GoogleOAuthStateMetadata,
+} from "@multica/views/auth";
 import { useT } from "@multica/views/i18n";
 
+// The OAuth state is the same sessionStorage-bound CSRF token Google uses; the
+// prefix only tells /auth/callback which provider issued the code.
+const CASDOOR_STATE_PREFIX = "casdoor.";
+
 interface CasdoorLoginButtonProps {
-  /** Opaque OAuth state (platform/desktop, next, CLI callback, provider:casdoor). */
-  state?: string;
+  /** Flow metadata (desktop, next, CLI callback) bound to the OAuth state. */
+  statePayload: GoogleOAuthStateMetadata;
   disabled?: boolean;
   /** When true, render the "or" divider above the button. */
   showDivider?: boolean;
@@ -16,20 +24,20 @@ function buildCasdoorAuthorizeURL(
   endpoint: string,
   clientId: string,
   redirectUri: string,
-  state?: string,
+  state: string,
 ) {
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: "code",
     scope: "openid profile email",
+    state,
   });
-  if (state) params.set("state", state);
   return `${endpoint.replace(/\/+$/, "")}/login/oauth/authorize?${params}`;
 }
 
 export function CasdoorLoginButton({
-  state,
+  statePayload,
   disabled = false,
   showDivider = true,
 }: CasdoorLoginButtonProps) {
@@ -45,7 +53,7 @@ export function CasdoorLoginButton({
       endpoint,
       clientId,
       redirectUri,
-      state,
+      CASDOOR_STATE_PREFIX + createGoogleOAuthState(statePayload),
     );
   };
 
@@ -82,8 +90,13 @@ export function CasdoorLoginButton({
   );
 }
 
-/** Append provider marker so /auth/callback can route to /auth/casdoor. */
-export function withCasdoorProviderState(state?: string) {
-  const parts = ["provider:casdoor", state].filter(Boolean);
-  return parts.join(",") || undefined;
+/** Split a callback `state` into its provider and the stored CSRF token. */
+export function parseOAuthCallbackState(state: string | null): {
+  isCasdoor: boolean;
+  state: string | null;
+} {
+  if (state?.startsWith(CASDOOR_STATE_PREFIX)) {
+    return { isCasdoor: true, state: state.slice(CASDOOR_STATE_PREFIX.length) };
+  }
+  return { isCasdoor: false, state };
 }

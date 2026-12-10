@@ -1,7 +1,9 @@
 import ReactDOM from "react-dom/client";
 import { installUserTimingCap } from "@multica/core/diagnostics";
+import { registerEE } from "@multica/ee";
 import App from "./App";
 import { AppCrashBoundary } from "./components/app-crash-boundary";
+import { TrayPopoverApp } from "./components/tray-popover-app";
 import { launchWorkspaceSlug } from "./platform/workspace-windows";
 import { useTabStore } from "./stores/tab-store";
 // Inter variable font covers all weights (100-900) in a single file.
@@ -51,13 +53,24 @@ if (import.meta.env.DEV && import.meta.env.VITE_REACT_GRAB) {
 // installUserTimingCap.
 if (import.meta.env.DEV) installUserTimingCap();
 
-// A window opened for a workspace starts on it rather than on whichever
-// workspace was last active in any window.
-const launchSlug = launchWorkspaceSlug();
-if (launchSlug) useTabStore.getState().switchWorkspace(launchSlug);
+const isTrayPopover =
+  window.desktopAPI?.windowContext?.kind === "tray-popover";
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <AppCrashBoundary>
-    <App />
-  </AppCrashBoundary>,
-);
+if (isTrayPopover) {
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <TrayPopoverApp />,
+  );
+} else {
+  registerEE();
+
+  // A window opened for a workspace starts on it rather than on whichever
+  // workspace was last active in any window.
+  const launchSlug = launchWorkspaceSlug();
+  if (launchSlug) useTabStore.getState().switchWorkspace(launchSlug);
+
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <AppCrashBoundary>
+      <App />
+    </AppCrashBoundary>,
+  );
+}

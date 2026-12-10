@@ -11,6 +11,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteWorkspaceMemberSearchAccess = `-- name: DeleteWorkspaceMemberSearchAccess :exec
+DELETE FROM member_search_access WHERE workspace_id = $1
+`
+
+func (q *Queries) DeleteWorkspaceMemberSearchAccess(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteWorkspaceMemberSearchAccess, workspaceID)
+	return err
+}
+
 const deleteWorkspaceSearchIndexChanges = `-- name: DeleteWorkspaceSearchIndexChanges :exec
 DELETE FROM search_index_change WHERE workspace_id = $1
 `
@@ -37,7 +46,7 @@ WITH ws AS (SELECT $1::uuid AS id, $2::uuid[] AS hidden),
 visible_issue AS (
     SELECT i.id, i.title, i.description FROM issue i, ws
     WHERE i.workspace_id = ws.id
-      AND (ws.hidden IS NULL OR i.project_id IS NULL OR NOT (i.project_id = ANY(ws.hidden)))
+      AND (ws.hidden IS NULL OR NOT (COALESCE(i.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(ws.hidden)))
 ),
 visible_comment AS (
     SELECT c.content FROM comment c
@@ -100,16 +109,28 @@ func (q *Queries) GetSearchIndexManifest(ctx context.Context, arg GetSearchIndex
 }
 
 const listSearchIndexChanges = `-- name: ListSearchIndexChanges :many
-SELECT entity_type, entity_id, change_xid::text AS change_xid
-FROM search_index_change
-WHERE workspace_id = $1
-  AND change_xid >= pg_snapshot_xmin(($2::text)::pg_snapshot)
-  AND change_xid < pg_snapshot_xmax(($3::text)::pg_snapshot)
-  AND NOT pg_visible_in_snapshot(change_xid, ($2::text)::pg_snapshot)
-  AND pg_visible_in_snapshot(change_xid, ($3::text)::pg_snapshot)
-  AND (change_xid, entity_type, entity_id)
+SELECT c.entity_type, c.entity_id, c.change_xid::text AS change_xid,
+       COALESCE(CASE c.entity_type
+           WHEN 'issue' THEN (
+               SELECT octet_length(i.title) + COALESCE(octet_length(i.description), 0)
+                    + COALESCE(pg_column_size(i.metadata), 0) + COALESCE(pg_column_size(i.properties), 0)
+               FROM issue i WHERE i.id = c.entity_id AND i.workspace_id = c.workspace_id)
+           WHEN 'comment' THEN (
+               SELECT octet_length(cm.content)
+               FROM comment cm WHERE cm.id = c.entity_id AND cm.workspace_id = c.workspace_id)
+           WHEN 'project' THEN (
+               SELECT octet_length(p.title) + COALESCE(octet_length(p.description), 0)
+               FROM project p WHERE p.id = c.entity_id AND p.workspace_id = c.workspace_id)
+       END, 0)::bigint AS stored_bytes
+FROM search_index_change c
+WHERE c.workspace_id = $1
+  AND c.change_xid >= pg_snapshot_xmin(($2::text)::pg_snapshot)
+  AND c.change_xid < pg_snapshot_xmax(($3::text)::pg_snapshot)
+  AND NOT pg_visible_in_snapshot(c.change_xid, ($2::text)::pg_snapshot)
+  AND pg_visible_in_snapshot(c.change_xid, ($3::text)::pg_snapshot)
+  AND (c.change_xid, c.entity_type, c.entity_id)
       > (($4::text)::xid8, $5::text, $6::uuid)
-ORDER BY change_xid, entity_type, entity_id
+ORDER BY c.change_xid, c.entity_type, c.entity_id
 LIMIT $7
 `
 
@@ -124,14 +145,19 @@ type ListSearchIndexChangesParams struct {
 }
 
 type ListSearchIndexChangesRow struct {
-	EntityType string      `json:"entity_type"`
-	EntityID   pgtype.UUID `json:"entity_id"`
-	ChangeXid  string      `json:"change_xid"`
+	EntityType  string      `json:"entity_type"`
+	EntityID    pgtype.UUID `json:"entity_id"`
+	ChangeXid   string      `json:"change_xid"`
+	StoredBytes int64       `json:"stored_bytes"`
 }
 
 // Changes committed in the target snapshot but not in the since snapshot, in
 // keyset order. An entity rewritten after the target snapshot carries a newer
 // xid, drops out of this range, and is returned by the next catch-up instead.
+// stored_bytes sizes the entity's text so the caller can cut the page before
+// reading any body: octet_length reads the stored length without
+// decompressing TOAST, and jsonb columns count their stored size. A deleted
+// entity counts zero.
 func (q *Queries) ListSearchIndexChanges(ctx context.Context, arg ListSearchIndexChangesParams) ([]ListSearchIndexChangesRow, error) {
 	rows, err := q.db.Query(ctx, listSearchIndexChanges,
 		arg.WorkspaceID,
@@ -149,7 +175,12 @@ func (q *Queries) ListSearchIndexChanges(ctx context.Context, arg ListSearchInde
 	items := []ListSearchIndexChangesRow{}
 	for rows.Next() {
 		var i ListSearchIndexChangesRow
-		if err := rows.Scan(&i.EntityType, &i.EntityID, &i.ChangeXid); err != nil {
+		if err := rows.Scan(
+			&i.EntityType,
+			&i.EntityID,
+			&i.ChangeXid,
+			&i.StoredBytes,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -252,7 +283,7 @@ func (q *Queries) ListSearchIndexCommentsByIssues(ctx context.Context, arg ListS
 }
 
 const listSearchIndexIssuesByIDs = `-- name: ListSearchIndexIssuesByIDs :many
-SELECT id, workspace_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, parent_issue_id, acceptance_criteria, context_refs, position, due_date, created_at, updated_at, number, project_id, origin_type, origin_id, first_executed_at, start_date, metadata, stage, properties, revision, last_activity_at, triage_state, duplicate_of_issue_id, requester_user_id FROM issue
+SELECT id, workspace_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, parent_issue_id, acceptance_criteria, context_refs, position, due_date, created_at, updated_at, number, project_id, origin_type, origin_id, first_executed_at, start_date, metadata, stage, properties, revision, last_activity_at, triage_state, duplicate_of_issue_id, requester_user_id, description_revision FROM issue
 WHERE workspace_id = $1 AND id = ANY($2::uuid[])
 `
 
@@ -302,6 +333,7 @@ func (q *Queries) ListSearchIndexIssuesByIDs(ctx context.Context, arg ListSearch
 			&i.TriageState,
 			&i.DuplicateOfIssueID,
 			&i.RequesterUserID,
+			&i.DescriptionRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -314,7 +346,7 @@ func (q *Queries) ListSearchIndexIssuesByIDs(ctx context.Context, arg ListSearch
 }
 
 const listSearchIndexIssuesPage = `-- name: ListSearchIndexIssuesPage :many
-SELECT id, workspace_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, parent_issue_id, acceptance_criteria, context_refs, position, due_date, created_at, updated_at, number, project_id, origin_type, origin_id, first_executed_at, start_date, metadata, stage, properties, revision, last_activity_at, triage_state, duplicate_of_issue_id, requester_user_id FROM issue
+SELECT id, workspace_id, title, description, status, priority, assignee_type, assignee_id, creator_type, creator_id, parent_issue_id, acceptance_criteria, context_refs, position, due_date, created_at, updated_at, number, project_id, origin_type, origin_id, first_executed_at, start_date, metadata, stage, properties, revision, last_activity_at, triage_state, duplicate_of_issue_id, requester_user_id, description_revision FROM issue
 WHERE workspace_id = $1 AND number > $2
 ORDER BY number
 LIMIT $3
@@ -368,6 +400,7 @@ func (q *Queries) ListSearchIndexIssuesPage(ctx context.Context, arg ListSearchI
 			&i.TriageState,
 			&i.DuplicateOfIssueID,
 			&i.RequesterUserID,
+			&i.DescriptionRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -380,7 +413,7 @@ func (q *Queries) ListSearchIndexIssuesPage(ctx context.Context, arg ListSearchI
 }
 
 const listSearchIndexProjects = `-- name: ListSearchIndexProjects :many
-SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, workflow_id, creator_type, creator_id, visibility, archived_at, archived_by_type, archived_by_id FROM project
+SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, workflow_id, creator_type, creator_id, visibility, archived_at, archived_by_type, archived_by_id, folder_id FROM project
 WHERE workspace_id = $1
 ORDER BY id
 `
@@ -415,6 +448,7 @@ func (q *Queries) ListSearchIndexProjects(ctx context.Context, workspaceID pgtyp
 			&i.ArchivedAt,
 			&i.ArchivedByType,
 			&i.ArchivedByID,
+			&i.FolderID,
 		); err != nil {
 			return nil, err
 		}
@@ -427,7 +461,7 @@ func (q *Queries) ListSearchIndexProjects(ctx context.Context, workspaceID pgtyp
 }
 
 const listSearchIndexProjectsByIDs = `-- name: ListSearchIndexProjectsByIDs :many
-SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, workflow_id, creator_type, creator_id, visibility, archived_at, archived_by_type, archived_by_id FROM project
+SELECT id, workspace_id, title, description, icon, status, lead_type, lead_id, created_at, updated_at, priority, start_date, due_date, workflow_id, creator_type, creator_id, visibility, archived_at, archived_by_type, archived_by_id, folder_id FROM project
 WHERE workspace_id = $1 AND id = ANY($2::uuid[])
 `
 
@@ -466,6 +500,7 @@ func (q *Queries) ListSearchIndexProjectsByIDs(ctx context.Context, arg ListSear
 			&i.ArchivedAt,
 			&i.ArchivedByType,
 			&i.ArchivedByID,
+			&i.FolderID,
 		); err != nil {
 			return nil, err
 		}
@@ -475,6 +510,27 @@ func (q *Queries) ListSearchIndexProjectsByIDs(ctx context.Context, arg ListSear
 		return nil, err
 	}
 	return items, nil
+}
+
+const markSearchAccessChanged = `-- name: MarkSearchAccessChanged :exec
+INSERT INTO member_search_access (workspace_id, user_id, changed_xid, changed_at)
+VALUES ($1, $2, pg_current_xact_id(), now())
+ON CONFLICT (workspace_id, user_id) DO UPDATE
+    SET changed_xid = EXCLUDED.changed_xid,
+        changed_at = EXCLUDED.changed_at
+`
+
+type MarkSearchAccessChangedParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	UserID      pgtype.UUID `json:"user_id"`
+}
+
+// Records that this transaction changed what the user can see in the
+// workspace without rewriting the content (MUL-9420), so local search copies
+// built before it are rebuilt.
+func (q *Queries) MarkSearchAccessChanged(ctx context.Context, arg MarkSearchAccessChangedParams) error {
+	_, err := q.db.Exec(ctx, markSearchAccessChanged, arg.WorkspaceID, arg.UserID)
+	return err
 }
 
 const pruneSearchIndexChanges = `-- name: PruneSearchIndexChanges :one
@@ -514,6 +570,30 @@ func (q *Queries) PruneSearchIndexChanges(ctx context.Context, arg PruneSearchIn
 	var deleted_count int64
 	err := row.Scan(&deleted_count)
 	return deleted_count, err
+}
+
+const searchAccessChangedAfter = `-- name: SearchAccessChangedAfter :one
+SELECT EXISTS (
+    SELECT 1 FROM member_search_access
+    WHERE workspace_id = $1
+      AND user_id = $2
+      AND NOT pg_visible_in_snapshot(changed_xid, ($3::text)::pg_snapshot)
+)::bool AS changed
+`
+
+type SearchAccessChangedAfterParams struct {
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	UserID        pgtype.UUID `json:"user_id"`
+	SinceSnapshot string      `json:"since_snapshot"`
+}
+
+// Whether the user's access in the workspace was changed by a transaction the
+// since snapshot does not include.
+func (q *Queries) SearchAccessChangedAfter(ctx context.Context, arg SearchAccessChangedAfterParams) (bool, error) {
+	row := q.db.QueryRow(ctx, searchAccessChangedAfter, arg.WorkspaceID, arg.UserID, arg.SinceSnapshot)
+	var changed bool
+	err := row.Scan(&changed)
+	return changed, err
 }
 
 const searchIndexSinceIsPruned = `-- name: SearchIndexSinceIsPruned :one

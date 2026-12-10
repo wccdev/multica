@@ -50,9 +50,9 @@ Desktop saves tabs per workspace. For example, if you open three issues in works
 
 <DesktopTabsDemo />
 
-A given resource opens only once in the current workspace. Tabs can be reordered, pinned, and closed, and each keeps its own forward/back history and scroll position. Pinned tabs sit at the left end and have no close button; unpin a tab to close it. Opening another page from a pinned tab opens a new tab, and the pinned tab stays where it is. Clicking or pasting an app link for this deployment opens it directly in a tab instead of jumping to the browser.
+A given resource opens only once in the current workspace. Tabs can be reordered, pinned, and closed, and each keeps its own forward/back history and scroll position. Pinned tabs sit at the left end and have no close button; unpin a tab to close it. Opening another page from a pinned tab opens a new tab, and the pinned tab stays where it is. Clicking or pasting an app link for this deployment opens it directly in a tab instead of jumping to the browser. Use `⌘T` (`Ctrl+T`) to open a new tab, `⇧⌘T` (`Ctrl+Shift+T`) to reopen the last closed tab in the current workspace, and `⇧⌘N` (`Ctrl+Shift+N`) to open a new workspace window; the native application menu exposes these actions along with navigation, settings, updates, and the local daemon monitor.
 
-Switching between Board, List, and Swimlane in a tab also keeps each view's latest scroll position, including the board's horizontal position and scrolling within its columns.
+Switching between Board, List, Table, Swimlane, and Gantt in a tab also keeps each view's latest scroll position, including the board's horizontal position and scrolling within its columns.
 
 Logging out clears every tab saved on the machine, so the next person to sign in never sees pages left behind by the previous account.
 
@@ -88,9 +88,13 @@ It never reads or overwrites the default profile you use in the terminal. If you
 
 You can check runtime status and logs in Desktop's settings. If a tool isn't detected, first confirm it runs in a regular terminal and is logged in, then restart Desktop's daemon.
 
+Desktop also shows a local daemon icon in the macOS menu bar and in the Windows and Linux system tray. On macOS, the active local run count beside the icon is off by default and can be enabled in **Settings → Daemon**; clicking the menu bar icon opens a compact popover with live active task details (title, agent, provider, elapsed time, click-to-open, and inline stop), recent local runs when idle, unread Inbox and update banners, direct access to live daemon logs, and start/restart/stop controls (with inline confirmation while runs are active, and right-click for the quick menu). On Windows and Linux, clicking the tray icon brings Multica forward and right-clicking opens the tray menu with active local runs and daemon controls (respecting externally managed daemons such as WSL2).
+
 ## Updating Desktop
 
 Auto-update is on by default. The app checks for and downloads new versions in the background; once a download finishes you can restart to install immediately or let it install on the next quit. Under **Settings → Updates** you can turn off automatic checks or check for new versions manually.
+
+If a manual check or download fails, Settings shows a short message and a **Retry** button. You can keep using the current version while retrying.
 
 Updates are distributed per OS and CPU architecture:
 

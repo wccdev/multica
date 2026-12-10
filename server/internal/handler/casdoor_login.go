@@ -201,12 +201,3 @@ func (h *Handler) CasdoorLogin(w http.ResponseWriter, r *http.Request) {
 		User:  h.userToResponse(user),
 	})
 }
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
-}

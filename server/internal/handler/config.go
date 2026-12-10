@@ -32,6 +32,10 @@ type AppConfig struct {
 	// Casdoor OIDC config for fork/self-host SSO. Client secret stays server-side.
 	CasdoorClientID string `json:"casdoor_client_id,omitempty"`
 	CasdoorEndpoint string `json:"casdoor_endpoint,omitempty"`
+	// AllowPrivateCliCallback mirrors ALLOW_PRIVATE_CLI_CALLBACK so self-hosted
+	// deployments on a private LAN can explicitly opt in to RFC 1918 IPv4 CLI
+	// callbacks. Omitted when false so loopback-only remains the safe default.
+	AllowPrivateCliCallback bool `json:"allow_private_cli_callback,omitempty"`
 	// WorkspaceCreationDisabled mirrors the server-side
 	// DISABLE_WORKSPACE_CREATION env var so the UI can hide every
 	// "Create workspace" affordance on self-hosted instances. Omitted
@@ -96,12 +100,15 @@ type AppConfig struct {
 	// ignored the unknown JSON field and still returned success, so clients
 	// must fail closed when this declaration is absent.
 	AgentConversationStartersSupported bool `json:"agent_conversation_starters_supported"`
+	// Older builds acknowledge trigger writes while dropping conditions.
+	WebhookPayloadConditionsSupported bool `json:"webhook_payload_conditions_supported"`
 
 	// IssueCreatePropertiesSupported tells independently deployed clients that
 	// POST /api/issues validates and persists the optional properties bag.
 	// Older handlers silently ignore unknown fields, so clients with values must
 	// fail closed when this declaration is absent.
 	IssueCreatePropertiesSupported bool `json:"issue_create_properties_supported"`
+	IssueBlockersSupported         bool `json:"issue_blockers_supported"`
 
 	// CommentDeleteKeepRepliesSupported tells clients that deleting a comment
 	// removes only that comment and keeps its replies (#8296), and that
@@ -134,13 +141,16 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		// running, the save gate is running with it.
 		LocalWorktreeSupported:             true,
 		AgentConversationStartersSupported: true,
+		WebhookPayloadConditionsSupported:  true,
 		IssueCreatePropertiesSupported:     true,
+		IssueBlockersSupported:             true,
 		CommentDeleteKeepRepliesSupported:  true,
 		IssueBatchOpsSupported:             true,
 		AllowSignup:                        os.Getenv("ALLOW_SIGNUP") != "false",
 		GoogleClientID:                     os.Getenv("GOOGLE_CLIENT_ID"),
 		CasdoorClientID:                    os.Getenv("CASDOOR_CLIENT_ID"),
 		CasdoorEndpoint:                    casdoorEndpointFromEnv(),
+		AllowPrivateCliCallback:            os.Getenv("ALLOW_PRIVATE_CLI_CALLBACK") == "true",
 		WorkspaceCreationDisabled:          os.Getenv("DISABLE_WORKSPACE_CREATION") == "true",
 	}
 	if h.Storage != nil {
@@ -156,6 +166,7 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	config.VCSIntegrationAvailable = h.cfg.VCSIntegrationEnabled
 	config.ThemeStoreEnabled = h.ThemeStore != nil
 	config.FeatureFlags = featureflags.EvaluateFrontendPublicFlags(r.Context(), h.FeatureFlags)
+	config.FeatureFlags[WorkspaceGuestsConfigKey] = h.guestsReleased(r.Context())
 	// Only surface the build version on self-hosted deployments. The managed
 	// cloud is continuously deployed and its users can't choose the build, so
 	// the Help popover's version row would just be noise there (MUL-4108).
